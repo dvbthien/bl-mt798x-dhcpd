@@ -61,11 +61,11 @@ make BOARD=keenetic_nr3053 VERSION=SP1 VARIANT=default BUILD_LOG=y
 
 Kết quả nằm trong `output/`:
 
-- `fip-mt7981_keenetic_nr3053_*.bin`: FIP chứa BL31 và U-Boot.
+- `fip-mt7981-keenetic_nr3053-SP1*.bin`: FIP chứa BL31 và U-Boot.
 - `bl2-mt7981_keenetic_nr3053_*.img`: BL2/preloader, nếu board cho phép xuất BL2.
 - `build-keenetic_nr3053-SP1-default.log`: log build khi dùng `BUILD_LOG=y`.
 
-Tên file có MD5 để nhận diện build. Nên tự tạo SHA-256 trước khi nạp:
+Tên file được rút gọn theo build script từ `main`. Tạo SHA-256 trước khi nạp:
 
 ```bash
 (cd output && sha256sum * > sha256sums)
@@ -108,11 +108,11 @@ Không chia sẻ, commit hoặc công bố dữ liệu U-Config, MAC address, se
 
 ## Đồng bộ upstream
 
-Nhánh này được đồng bộ từ `upstream/master` theo merge, không rebase public history. Khi cập nhật upstream, giữ các thành phần riêng của Keenetic:
+Nhánh này được đồng bộ từ `main` của fork và `upstream/master` theo merge, không rebase public history. Khi cập nhật upstream, giữ các thành phần riêng của Keenetic:
 
 - `mt7981-keenetic_nr3053.dts` và các defconfig `keenetic_nr3053`.
 - `nr3053_uconfig.c`, module U-Config và Kconfig liên quan.
-- Asset/UI Keenetic: i18n, logo, `style.css`, `main.js`, `uconfig.html` và `uconfig_js.js`.
+- Asset/UI Keenetic: i18n, logo, `style.css`, `main.js`, `uconfig.html` và `uconfig_js.js` trong `failsafe/embedded/fsdata-bootstrap/`.
 - Các thay đổi bootmenu, raw FIT và provisioning của NR3053.
 
 Các file thường cần review thủ công khi merge gồm `build.sh`, `failsafe/Kconfig`, `failsafe_core.c`, `settings.html` và `i18n.js`, vì upstream cũng thay đổi chúng. Ưu tiên ghép cả tính năng upstream lẫn mod/UI Keenetic, không chọn một phía để ghi đè toàn bộ.

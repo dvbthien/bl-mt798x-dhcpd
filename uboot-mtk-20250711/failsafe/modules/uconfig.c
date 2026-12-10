@@ -6,7 +6,7 @@
 #include <net/mtk_httpd.h>
 #include <nr3053_uconfig.h>
 
-#include "../failsafe_internal.h"
+#include <failsafe/internal.h>
 
 #define UCONFIG_BACKUP_CHUNK	0x10000
 
