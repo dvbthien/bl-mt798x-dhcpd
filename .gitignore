@@ -52,3 +52,16 @@ u-boot-*/
 mtk-*/
 *.zip
 atf-*/
+
+# macOS generated files and directories
+.DS_Store
+.AppleDouble/
+.LSOverride
+._*
+.Spotlight-V100/
+.Trashes/
+.fseventsd/
+.TemporaryItems/
+.VolumeIcon.icns
+.DocumentRevisions-V100/
+__MACOSX/
