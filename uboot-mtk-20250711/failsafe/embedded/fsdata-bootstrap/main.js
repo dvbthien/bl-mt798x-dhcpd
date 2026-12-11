@@ -195,6 +195,42 @@ function enhanceFileInputs() {
         picker.append(browse, name);
         input.insertAdjacentElement("afterend", picker);
 
+        let dragDepth = 0;
+        const isFileDrag = event => event.dataTransfer &&
+            Array.from(event.dataTransfer.types).includes("Files");
+
+        picker.addEventListener("dragenter", event => {
+            if (!isFileDrag(event)) return;
+            event.preventDefault();
+            if (!input.disabled && ++dragDepth === 1) picker.classList.add("is-dragging");
+        });
+        picker.addEventListener("dragover", event => {
+            if (!isFileDrag(event)) return;
+            event.preventDefault();
+            event.dataTransfer.dropEffect = input.disabled ? "none" : "copy";
+        });
+        picker.addEventListener("dragleave", event => {
+            if (!isFileDrag(event)) return;
+            if (--dragDepth <= 0) {
+                dragDepth = 0;
+                picker.classList.remove("is-dragging");
+            }
+        });
+        picker.addEventListener("drop", event => {
+            event.preventDefault();
+            dragDepth = 0;
+            picker.classList.remove("is-dragging");
+            if (input.disabled || !event.dataTransfer || !event.dataTransfer.files.length) return;
+
+            const selection = new DataTransfer();
+            for (const file of event.dataTransfer.files) {
+                selection.items.add(file);
+                if (!input.multiple) break;
+            }
+            input.files = selection.files;
+            input.dispatchEvent(new Event("change", { bubbles: true }));
+        });
+
         input.addEventListener("change", () => {
             const selected = input.files && input.files[0];
             if (selected && selected.name) {

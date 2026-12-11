@@ -923,6 +923,7 @@ input[type="file"].file-picker-native {
 }
 
 .file-picker:hover,
+.file-picker.is-dragging,
 .file-picker:focus-within,
 input.file-picker-native:focus + .file-picker {
     border-color: rgba(var(--primary-rgb), 0.50);
