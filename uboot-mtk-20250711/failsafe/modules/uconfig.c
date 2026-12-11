@@ -65,28 +65,28 @@ static void uconfig_status_json_handler(enum httpd_uri_handler_status cb_status,
 		return;
 	}
 	snprintf(json, 1024,
-		 "{\"ok\":true,\"policy_country\":\"VN\","
+		 "{\"ok\":true,\"default_country\":\"%s\","
 		 "\"image_size\":%u,"
 		 "\"active\":{\"crc\":[%s,%s],\"identity_valid\":%s,"
-		 "\"redundant\":%s,\"country_vn\":%s,"
+		 "\"redundant\":%s,\"country_valid\":%s,"
 		 "\"recovery_defaults\":%s},"
 		 "\"recovery\":{\"crc\":[%s,%s],\"identity_valid\":%s,"
-		 "\"redundant\":%s,\"country_vn\":%s,"
+		 "\"redundant\":%s,\"country_valid\":%s,"
 		 "\"recovery_defaults\":%s},"
 		 "\"copies_identical\":%s,\"healthy\":%s,"
 		 "\"recommendation\":\"%s\",\"values_redacted\":true}\n",
-		 NR3053_UCONFIG_IMAGE_SIZE,
+		 NR3053_UCONFIG_COUNTRY, NR3053_UCONFIG_IMAGE_SIZE,
 		 json_bool(status.active.crc[0]),
 		 json_bool(status.active.crc[1]),
 		 json_bool(status.active.identity_valid),
 		 json_bool(status.active.redundant),
-		 json_bool(status.active.country_vn),
+		 json_bool(status.active.country_valid),
 		 json_bool(status.active.recovery_defaults),
 		 json_bool(status.recovery.crc[0]),
 		 json_bool(status.recovery.crc[1]),
 		 json_bool(status.recovery.identity_valid),
 		 json_bool(status.recovery.redundant),
-		 json_bool(status.recovery.country_vn),
+		 json_bool(status.recovery.country_valid),
 		 json_bool(status.recovery.recovery_defaults),
 		 json_bool(status.copies_identical), json_bool(status.healthy),
 		 uconfig_recommendation(&status));
@@ -292,8 +292,99 @@ static void uconfig_restore_handler(enum httpd_uri_handler_status cb_status,
 	failsafe_http_reply_json_alloc(response, 200, json, json);
 }
 
+/* Copy length-delimited form data: reject embedded NULs before C validation. */
+static bool uconfig_form_copy(struct httpd_request *request, const char *name,
+			      char *out, size_t capacity)
+{
+	struct httpd_form_value *field = httpd_request_find_value(request, name);
+
+	if (!field || !field->data || !field->size || field->size >= capacity ||
+	    memchr(field->data, 0, field->size))
+		return false;
+	memcpy(out, field->data, field->size);
+	out[field->size] = '\0';
+	return true;
+}
+
+static void uconfig_get_handler(enum httpd_uri_handler_status cb_status,
+	struct httpd_request *request, struct httpd_response *response)
+{
+	char key[65] = {}, value[1025] = {};
+	enum nr3053_uconfig_slot slot;
+	char *escaped, *json;
+	int ret;
+
+	if (cb_status == HTTP_CB_CLOSED) {
+		failsafe_free_session(cb_status, response);
+		return;
+	}
+	if (cb_status != HTTP_CB_NEW)
+		return;
+	if (!request || request->method != HTTP_POST ||
+	    !uconfig_form_copy(request, "key", key, sizeof(key))) {
+		failsafe_http_reply_json(response, 400,
+			"{\"ok\":false,\"error\":\"invalid-key\"}\n");
+		return;
+	}
+	ret = nr3053_uconfig_get(key, value, sizeof(value), &slot);
+	if (ret && ret != -ENOENT) {
+		failsafe_http_reply_json(response, 400,
+			"{\"ok\":false,\"error\":\"read-or-validation-failed\"}\n");
+		return;
+	}
+	escaped = malloc(sizeof(value) * 6);
+	json = malloc(sizeof(value) * 6 + 128);
+	if (!escaped || !json) {
+		free(escaped);
+		free(json);
+		memset(value, 0, sizeof(value));
+		failsafe_http_reply_json(response, 500,
+			"{\"ok\":false,\"error\":\"oom\"}\n");
+		return;
+	}
+	json_escape(escaped, sizeof(value) * 6, value);
+	snprintf(json, sizeof(value) * 6 + 128,
+		 "{\"ok\":true,\"found\":%s,\"slot\":\"%s\",\"value\":\"%s\"}\n",
+		 json_bool(!ret), slot == NR3053_UCONFIG_ACTIVE ? "active" : "recovery",
+		 escaped);
+	memset(value, 0, sizeof(value));
+	memset(escaped, 0, sizeof(value) * 6);
+	free(escaped);
+	failsafe_http_reply_json_alloc(response, 200, json, json);
+}
+
+static void uconfig_set_handler(enum httpd_uri_handler_status cb_status,
+	struct httpd_request *request, struct httpd_response *response)
+{
+	char key[65] = {}, value[1025] = {};
+	int ret;
+
+	if (cb_status != HTTP_CB_NEW)
+		return;
+	if (!request || request->method != HTTP_POST ||
+	    !uconfig_form_equals(request, "confirm", "SET") ||
+	    !uconfig_form_copy(request, "key", key, sizeof(key)) ||
+	    !uconfig_form_copy(request, "value", value, sizeof(value))) {
+		memset(value, 0, sizeof(value));
+		failsafe_http_reply_json(response, 400,
+			"{\"ok\":false,\"error\":\"invalid-set-request\"}\n");
+		return;
+	}
+	ret = nr3053_uconfig_set(key, value);
+	memset(value, 0, sizeof(value));
+	if (ret) {
+		failsafe_http_reply_json(response, 400,
+			"{\"ok\":false,\"error\":\"validation-or-write-failed\"}\n");
+		return;
+	}
+	failsafe_http_reply_json(response, 200,
+		"{\"ok\":true,\"action\":\"set\",\"values_redacted\":true}\n");
+}
+
 void uconfig_register_handlers(struct httpd_instance *instance)
 {
+	httpd_register_uri_handler(instance, "/uconfig/get", &uconfig_get_handler, NULL);
+	httpd_register_uri_handler(instance, "/uconfig/set", &uconfig_set_handler, NULL);
 	httpd_register_uri_handler(instance, "/uconfig.html", &html_handler, NULL);
 	httpd_register_uri_handler(instance, "/uconfig_js.js", &js_handler, NULL);
 	httpd_register_uri_handler(instance, "/uconfig/status",

@@ -31,7 +31,7 @@
 #define NR_MAC0_OFFSET		0x04
 #define NR_MAC1_OFFSET		0x0a
 
-#define NR_COUNTRY			"VN"
+#define NR_COUNTRY			NR3053_UCONFIG_COUNTRY
 #define NR_NDM_HW_ID			"KN-3811"
 #define NR_SERVICE_HOST		"127.0.0.1"
 
@@ -463,12 +463,25 @@ static bool nr_serial_valid(const struct nr_env_value *serial)
 	return true;
 }
 
-static bool nr_ctrlsum_valid(const u8 block[NR_ENV_BLOCK_SIZE],
-			     const u8 macs[2][6])
+static bool nr_country_code_valid(const u8 *code, size_t length)
 {
-	struct nr_env_value fields[ARRAY_SIZE(nr_ctrlsum_fields)], stored;
+	return code && length == 2 && code[0] >= 'A' && code[0] <= 'Z' &&
+		code[1] >= 'A' && code[1] <= 'Z';
+}
+
+static bool nr_env_country_valid(const u8 block[NR_ENV_BLOCK_SIZE])
+{
+	struct nr_env_value country;
+
+	return nr_env_get(block, "country", &country) &&
+		nr_country_code_valid(country.data, country.len);
+}
+
+static bool nr_ctrlsum_compute(const u8 block[NR_ENV_BLOCK_SIZE],
+			       const u8 macs[2][6], char expected[33])
+{
+	struct nr_env_value fields[ARRAY_SIZE(nr_ctrlsum_fields)];
 	char serialized[384], mac_text[18];
-	char expected[33];
 	char *cursor = serialized;
 	size_t remaining = sizeof(serialized);
 	u8 digest[MD5_SUM_LEN];
@@ -489,22 +502,144 @@ static bool nr_ctrlsum_valid(const u8 block[NR_ENV_BLOCK_SIZE],
 		    nr_append_cstr(&cursor, &remaining, mac_text))
 			goto out;
 	}
-	if (!nr_env_get(block, "ctrlsum", &stored) || stored.len != 32)
-		goto out;
-
 	md5_wd((const u8 *)serialized, cursor - serialized, digest,
 	       MD5_DEF_CHUNK_SZ);
 	for (i = 0; i < MD5_SUM_LEN; i++)
 		sprintf(expected + i * 2, "%02x", digest[i]);
 	expected[32] = '\0';
-	valid = !memcmp(stored.data, expected, 32);
+	valid = true;
 
 out:
 	memset(serialized, 0, sizeof(serialized));
 	memset(mac_text, 0, sizeof(mac_text));
-	memset(expected, 0, sizeof(expected));
 	memset(digest, 0, sizeof(digest));
 	return valid;
+}
+
+static bool nr_ctrlsum_valid(const u8 block[NR_ENV_BLOCK_SIZE],
+			     const u8 macs[2][6])
+{
+	struct nr_env_value stored;
+	char expected[33] = {};
+	bool valid;
+
+	valid = nr_env_get(block, "ctrlsum", &stored) && stored.len == 32 &&
+		nr_ctrlsum_compute(block, macs, expected) &&
+		!memcmp(stored.data, expected, 32);
+	memset(expected, 0, sizeof(expected));
+	return valid;
+}
+
+/* Repack a private copy; reject malformed data and duplicate instances of the target key. */
+static int nr_env_replace(u8 block[NR_ENV_BLOCK_SIZE], const char *key,
+			  const char *value)
+{
+	const u8 *entry = block + sizeof(u32);
+	const u8 *end = block + NR_ENV_BLOCK_SIZE;
+	u8 *packed;
+	char *cursor;
+	size_t remaining = NR_ENV_DATA_SIZE, key_len = strlen(key);
+	bool found = false;
+	int ret = -EINVAL;
+
+	packed = calloc(1, NR_ENV_BLOCK_SIZE);
+	if (!packed)
+		return -ENOMEM;
+	cursor = (char *)packed + sizeof(u32);
+	while (entry < end && *entry) {
+		const u8 *nul = memchr(entry, '\0', end - entry);
+		const u8 *equals;
+		size_t length;
+
+		if (!nul || !(equals = memchr(entry, '=', nul - entry)) ||
+		    equals == entry)
+			goto out;
+		length = nul - entry + 1;
+		if ((size_t)(equals - entry) == key_len &&
+		    !memcmp(entry, key, key_len)) {
+			if (found)
+				goto out;
+			found = true;
+			ret = nr_env_add(&cursor, &remaining, key, value);
+			if (ret)
+				goto out;
+		} else {
+			/* Reserve the final empty entry. */
+			if (length >= remaining) {
+				ret = -ENOSPC;
+				goto out;
+			}
+			memcpy(cursor, entry, length);
+			cursor += length;
+			remaining -= length;
+		}
+		entry = nul + 1;
+	}
+	ret = -EINVAL;
+	if (entry >= end || !remaining)
+		goto out;
+	if (!found) {
+		ret = nr_env_add(&cursor, &remaining, key, value);
+		if (ret || !remaining) {
+			ret = ret ? ret : -ENOSPC;
+			goto out;
+		}
+	}
+	memcpy(block, packed, NR_ENV_BLOCK_SIZE);
+	ret = 0;
+out:
+	memset(packed, 0, NR_ENV_BLOCK_SIZE);
+	free(packed);
+	return ret;
+}
+
+static bool nr_set_args_valid(const char *key, const char *value)
+{
+	const char *p;
+
+	if (!key || !key[0] || !value || !value[0] || !strcmp(key, "ctrlsum"))
+		return false;
+	for (p = key; *p; p++)
+		if (!isalnum((u8)*p) && *p != '_' && *p != '-' && *p != '.')
+			return false;
+	for (p = value; *p; p++)
+		if ((u8)*p < 0x20 || (u8)*p > 0x7e)
+			return false;
+	if (!strcmp(key, "country"))
+		return nr_country_code_valid((const u8 *)value, strlen(value));
+	if (!strcmp(key, "sernumb")) {
+		struct nr_env_value serial = { (const u8 *)value, strlen(value) };
+
+		return nr_serial_valid(&serial);
+	}
+	return true;
+}
+
+static int nr_change_key_block(u8 block[NR_ENV_BLOCK_SIZE],
+			       const u8 macs[2][6], const char *key,
+			       const char *value)
+{
+	char expected[33] = {};
+	int ret = -EINVAL;
+
+	if (!nr_set_args_valid(key, value) || !nr_env_block_crc_ok(block) ||
+	    !nr_ctrlsum_valid(block, macs))
+		goto out;
+	ret = nr_env_replace(block, key, value);
+	if (ret)
+		goto out;
+	if (!nr_ctrlsum_compute(block, macs, expected)) {
+		ret = -EINVAL;
+		goto out;
+	}
+	ret = nr_env_replace(block, "ctrlsum", expected);
+	if (ret)
+		goto out;
+	put_unaligned_le32(crc32(0, block + sizeof(u32), NR_ENV_DATA_SIZE), block);
+	ret = nr_env_block_crc_ok(block) && nr_ctrlsum_valid(block, macs) ? 0 : -EINVAL;
+out:
+	memset(expected, 0, sizeof(expected));
+	return ret;
 }
 
 static const u8 *nr_valid_identity_block(const u8 image[NR_UCONFIG_SIZE],
@@ -567,7 +702,7 @@ static void nr_fill_slot_status(const u8 image[NR_UCONFIG_SIZE],
 	if (!valid_block)
 		return;
 
-	status->country_vn = nr_env_equals(valid_block, "country", NR_COUNTRY);
+	status->country_valid = nr_env_country_valid(valid_block);
 	status->recovery_defaults = nr_recovery_defaults_valid(valid_block);
 }
 
@@ -648,8 +783,8 @@ int nr3053_uconfig_get_status(struct nr3053_uconfig_status *status)
 	status->copies_identical = !memcmp(active, recovery, NR_UCONFIG_SIZE);
 	status->healthy = status->active.identity_valid &&
 		status->recovery.identity_valid && status->active.redundant &&
-		status->recovery.redundant && status->active.country_vn &&
-		status->recovery.country_vn &&
+		status->recovery.redundant && status->active.country_valid &&
+		status->recovery.country_valid &&
 		status->active.recovery_defaults &&
 		status->recovery.recovery_defaults && status->copies_identical;
 
@@ -745,7 +880,7 @@ int nr3053_uconfig_restore(const void *image, size_t length,
 		goto out;
 	valid_block = nr_valid_identity_block(image, macs);
 	if (!valid_block ||
-	    !nr_env_equals(valid_block, "country", NR_COUNTRY) ||
+	    !nr_env_country_valid(valid_block) ||
 	    !nr_env_equals(valid_block, "ndmhwid", NR_NDM_HW_ID) ||
 	    !nr_env_equals(valid_block, "servicehost", NR_SERVICE_HOST) ||
 	    !nr_recovery_defaults_valid(valid_block)) {
@@ -777,6 +912,141 @@ out:
 		memset(verify, 0, NR_UCONFIG_SIZE);
 		free(verify);
 	}
+	nr_close_layout(factory, ubi);
+	return ret;
+}
+
+/* Read the same authoritative slot used by the editor, without writing flash. */
+int nr3053_uconfig_get(const char *key, char *value, size_t capacity,
+		       enum nr3053_uconfig_slot *slot)
+{
+	struct mtd_info *factory = NULL, *ubi = NULL;
+	const u8 *block;
+	struct nr_env_value stored;
+	const char *p;
+	u8 macs[2][6] = {};
+	u8 *image = NULL;
+	int ret;
+
+	if (!key || !key[0] || !value || !capacity || !slot)
+		return -EINVAL;
+	value[0] = '\0';
+	for (p = key; *p; p++)
+		if (!isalnum((u8)*p) && *p != '_' && *p != '-' && *p != '.')
+			return -EINVAL;
+	ret = nr_open_layout(&factory, &ubi, macs);
+	if (ret)
+		goto out;
+	image = malloc(NR_UCONFIG_SIZE);
+	if (!image) {
+		ret = -ENOMEM;
+		goto out;
+	}
+	*slot = NR3053_UCONFIG_ACTIVE;
+	ret = nr_mtd_read_exact(factory, NR_UCONFIG_OFFSET, NR_UCONFIG_SIZE, image);
+	if (ret)
+		goto out;
+	block = nr_valid_identity_block(image, macs);
+	if (!block) {
+		*slot = NR3053_UCONFIG_RECOVERY;
+		ret = nr_mtd_read_exact(ubi, NR_UCONFIG_RES_OFFSET, NR_UCONFIG_SIZE, image);
+		if (ret)
+			goto out;
+		block = nr_valid_identity_block(image, macs);
+	}
+	if (!block) {
+		ret = -EINVAL;
+		goto out;
+	}
+	if (!nr_env_get(block, key, &stored)) {
+		ret = -ENOENT;
+		goto out;
+	}
+	if (stored.len >= capacity) {
+		ret = -ENOSPC;
+		goto out;
+	}
+	memcpy(value, stored.data, stored.len);
+	value[stored.len] = '\0';
+	ret = 0;
+out:
+	if (image) {
+		memset(image, 0, NR_UCONFIG_SIZE);
+		free(image);
+	}
+	memset(macs, 0, sizeof(macs));
+	nr_close_layout(factory, ubi);
+	return ret;
+}
+
+int nr3053_uconfig_set(const char *key, const char *value)
+{
+	struct mtd_info *factory = NULL, *ubi = NULL;
+	const u8 *active_block, *recovery_block, *source;
+	u8 macs[2][6] = {};
+	u8 *active = NULL, *recovery = NULL, *candidate = NULL, *verify = NULL;
+	size_t i;
+	int ret = -EINVAL;
+
+	if (!nr_set_args_valid(key, value))
+		return -EINVAL;
+	ret = nr_open_layout(&factory, &ubi, macs);
+	if (ret)
+		goto out;
+	active = malloc(NR_UCONFIG_SIZE);
+	recovery = malloc(NR_UCONFIG_SIZE);
+	candidate = malloc(NR_UCONFIG_SIZE);
+	verify = malloc(NR_UCONFIG_SIZE);
+	if (!active || !recovery || !candidate || !verify) {
+		ret = -ENOMEM;
+		goto out;
+	}
+	ret = nr_mtd_read_exact(factory, NR_UCONFIG_OFFSET, NR_UCONFIG_SIZE, active);
+	if (!ret)
+		ret = nr_mtd_read_exact(ubi, NR_UCONFIG_RES_OFFSET, NR_UCONFIG_SIZE, recovery);
+	if (ret)
+		goto out;
+	active_block = nr_valid_identity_block(active, macs);
+	recovery_block = nr_valid_identity_block(recovery, macs);
+	source = active_block ? active_block : recovery_block;
+	if (!source) {
+		ret = -EINVAL;
+		goto out;
+	}
+	nr_normalize_slot(candidate, source);
+	ret = nr_change_key_block(candidate, macs, key, value);
+	if (ret)
+		goto out;
+	memcpy(candidate + NR_ENV_BLOCK_SIZE, candidate, NR_ENV_BLOCK_SIZE);
+	if (active_block && recovery_block) {
+		/* NDM may add lock=yes or reorder a 16 KiB active environment.
+		 * Compare identity, not unrelated environment ordering/padding.
+		 */
+		for (i = 0; i <= ARRAY_SIZE(nr_ctrlsum_fields); i++) {
+			const char *field = i ? nr_ctrlsum_fields[i - 1] : "sernumb";
+			struct nr_env_value left, right;
+
+			if (!strcmp(field, key))
+				continue;
+			if (!nr_env_get(active_block, field, &left) ||
+			    !nr_env_get(recovery_block, field, &right) ||
+			    left.len != right.len || memcmp(left.data, right.data, left.len)) {
+				ret = -EINVAL;
+				goto out;
+			}
+		}
+	}
+	/* Recovery first; active remains usable until its verified mirror exists. */
+	if (memcmp(recovery, candidate, NR_UCONFIG_SIZE))
+		ret = nr_write_verified(ubi, NR_UCONFIG_RES_OFFSET, candidate, verify);
+	if (!ret && memcmp(active, candidate, NR_UCONFIG_SIZE))
+		ret = nr_write_verified(factory, NR_UCONFIG_OFFSET, candidate, verify);
+out:
+	memset(macs, 0, sizeof(macs));
+	if (active) { memset(active, 0, NR_UCONFIG_SIZE); free(active); }
+	if (recovery) { memset(recovery, 0, NR_UCONFIG_SIZE); free(recovery); }
+	if (candidate) { memset(candidate, 0, NR_UCONFIG_SIZE); free(candidate); }
+	if (verify) { memset(verify, 0, NR_UCONFIG_SIZE); free(verify); }
 	nr_close_layout(factory, ubi);
 	return ret;
 }
@@ -836,7 +1106,7 @@ static int nr_uconfig_run(enum nr3053_uconfig_action *action)
 		ret = nr_write_verified(factory, NR_UCONFIG_OFFSET,
 					active, reserve);
 	} else {
-		printf("U-Config: provisioning device-unique VN identity\n");
+		printf("U-Config: provisioning device-unique EA identity\n");
 		performed = NR3053_UCONFIG_ACTION_PROVISIONED;
 		ret = nr_create_uconfig(factory, macs, active);
 		if (!ret)
@@ -918,6 +1188,12 @@ static int do_nr3053_uconfig(struct cmd_tbl *cmdtp, int flag, int argc,
 	enum nr3053_uconfig_action action;
 	int ret;
 
+	if (argc == 4 && !strcmp(argv[1], "set")) {
+		ret = nr3053_uconfig_set(argv[2], argv[3]);
+		printf("U-Config: set %s\n",
+		       ret ? "failed; inspect status" : "both copies verified");
+		return ret ? CMD_RET_FAILURE : CMD_RET_SUCCESS;
+	}
 	if (argc != 2)
 		return CMD_RET_USAGE;
 	if (!strcmp(argv[1], "status")) {
@@ -962,14 +1238,22 @@ static int do_nr3053_autoboot(struct cmd_tbl *cmdtp, int flag, int argc,
 	return ret ? CMD_RET_FAILURE : CMD_RET_SUCCESS;
 }
 
-U_BOOT_CMD(nr3053_uconfig, 2, 0, do_nr3053_uconfig,
+U_BOOT_CMD(nr3053_uconfig, 4, 0, do_nr3053_uconfig,
 	   "validate or one-time provision NR3053 Keenetic U-Config",
 	   "status\n"
 	   "nr3053_uconfig provision\n"
+	   "nr3053_uconfig set <key> <value> (recalculate checksums; write both slots)\n"
 	   "Values remain redacted; valid existing identities are preserved."
 );
 
 U_BOOT_CMD(nr3053_autoboot, 1, 0, do_nr3053_autoboot,
 	   "run NR3053 U-Config preflight, then the saved bootcmd",
 	   "The preflight runs once per U-Boot session and is fail-open."
+);
+
+U_BOOT_CMD(ndmconf, 4, 0, do_nr3053_uconfig,
+	   "edit NR3053 Keenetic U-Config",
+	   "set <key> <value>\n"
+	   "Values with spaces must be quoted. ctrlsum is managed automatically.\n"
+	   "Changes are written immediately, recovery first, then active."
 );

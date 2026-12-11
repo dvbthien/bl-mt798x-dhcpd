@@ -48,7 +48,7 @@ function uconfigRenderSlot(elementId, label, slot) {
         [t("uconfig.fact.crc_a", "CRC A"), slot.crc?.[0]],
         [t("uconfig.fact.crc_b", "CRC B"), slot.crc?.[1]],
         [t("uconfig.fact.mirror", "Mirror"), slot.redundant],
-        [t("uconfig.fact.vn", "VN"), slot.country_vn],
+        [t("uconfig.fact.country", "Country code"), slot.country_valid],
         [t("uconfig.fact.defaults", "Defaults"), slot.recovery_defaults],
     ]);
 }
@@ -166,4 +166,92 @@ function uconfigInit() {
     window.uconfigBackup = uconfigBackup;
     window.uconfigRestore = uconfigRestore;
     uconfigRefresh();
+    uconfigLoadCurrent();
+}
+
+async function uconfigSet(event) {
+    event.preventDefault();
+    const key = uconfigSelectedKey();
+    const input = document.getElementById("uconfig_value");
+    const value = input.value;
+    const button = document.getElementById("uconfig_set");
+    if (!/^[A-Za-z0-9_.-]+$/.test(key) || key === "ctrlsum" || !value ||
+        !/^[\x20-\x7e]+$/.test(value) ||
+        (key === "country" && !/^[A-Z]{2}$/.test(value))) {
+        uconfigSetMessage(t("uconfig.edit.invalid", "Invalid key or value. country requires two uppercase letters; ctrlsum is automatic."), true);
+        return;
+    }
+    if (!confirm(t("uconfig.edit.confirm", "Write this field to both U-Config slots? Do not power off.")))
+        return;
+    button.disabled = true;
+    const form = new FormData();
+    form.append("confirm", "SET");
+    form.append("key", key);
+    form.append("value", value);
+    try {
+        uconfigSetMessage(t("uconfig.edit.saving", "Writing and verifying both slots. Do not power off..."), false);
+        const response = await fetch("/uconfig/set", { method: "POST", body: form });
+        await uconfigReadJson(response);
+        input.value = "";
+        await uconfigRefresh();
+        await uconfigLoadCurrent();
+        uconfigSetMessage(t("uconfig.edit.saved", "Field saved. Both slots verified."), false);
+    } catch (error) {
+        uconfigSetMessage(error?.message || String(error), true);
+    } finally {
+        button.disabled = false;
+    }
+}
+
+let uconfigCurrentRequest = 0;
+let uconfigCurrentTimer;
+
+function uconfigKeyChanged() {
+    ++uconfigCurrentRequest;
+    clearTimeout(uconfigCurrentTimer);
+    document.getElementById("uconfig_current").value = "";
+    document.getElementById("uconfig_current_status").textContent = "";
+    document.getElementById("uconfig_value").value = "";
+    uconfigCurrentTimer = setTimeout(uconfigLoadCurrent, 300);
+}
+
+async function uconfigLoadCurrent() {
+    clearTimeout(uconfigCurrentTimer);
+    const request = ++uconfigCurrentRequest;
+    const key = uconfigSelectedKey();
+    const current = document.getElementById("uconfig_current");
+    const status = document.getElementById("uconfig_current_status");
+    current.value = "";
+    status.textContent = "";
+    if (!/^[A-Za-z0-9_.-]{1,64}$/.test(key)) return;
+    status.textContent = t("uconfig.edit.loading", "Reading current value...");
+    const form = new FormData();
+    form.append("key", key);
+    try {
+        const response = await fetch("/uconfig/get", { method: "POST", body: form, cache: "no-store" });
+        const result = await uconfigReadJson(response);
+        if (request !== uconfigCurrentRequest) return;
+        current.value = result.found ? result.value : "";
+        status.textContent = !result.found ? t("uconfig.edit.missing", "Key not present; saving will add it.") :
+            result.slot === "recovery" ? t("uconfig.edit.from_recovery", "Read from recovery; active identity is invalid.") : "";
+    } catch (error) {
+        if (request !== uconfigCurrentRequest) return;
+        status.textContent = t("uconfig.edit.read_failed", "Cannot read current value. Check U-Config status.");
+    }
+}
+
+function uconfigSelectedKey() {
+    const selected = document.getElementById("uconfig_key").value;
+    return selected === "__custom__" ? document.getElementById("uconfig_custom_key").value.trim() : selected;
+}
+
+function uconfigSelectKey() {
+    const custom = document.getElementById("uconfig_custom_key");
+    const isCustom = document.getElementById("uconfig_key").value === "__custom__";
+    custom.hidden = !isCustom;
+    custom.disabled = !isCustom;
+    custom.required = isCustom;
+    custom.value = "";
+    uconfigKeyChanged();
+    if (isCustom) custom.focus();
 }

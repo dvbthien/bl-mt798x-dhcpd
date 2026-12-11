@@ -4,6 +4,8 @@
 
 #include <linux/types.h>
 
+#define NR3053_UCONFIG_COUNTRY		"EA"
+
 #define NR3053_UCONFIG_IMAGE_SIZE	0x80000
 
 enum nr3053_uconfig_slot {
@@ -24,7 +26,7 @@ struct nr3053_uconfig_slot_status {
 	bool crc[2];
 	bool identity_valid;
 	bool redundant;
-	bool country_vn;
+	bool country_valid;
 	bool recovery_defaults;
 };
 
@@ -35,6 +37,9 @@ struct nr3053_uconfig_status {
 	bool healthy;
 };
 
+int nr3053_uconfig_get(const char *key, char *value, size_t capacity,
+		       enum nr3053_uconfig_slot *slot);
+int nr3053_uconfig_set(const char *key, const char *value);
 int nr3053_uconfig_get_status(struct nr3053_uconfig_status *status);
 int nr3053_uconfig_provision(enum nr3053_uconfig_action *action);
 int nr3053_uconfig_autoboot_prepare(void);
