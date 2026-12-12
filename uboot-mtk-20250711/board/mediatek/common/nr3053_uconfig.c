@@ -985,7 +985,6 @@ int nr3053_uconfig_set(const char *key, const char *value)
 	const u8 *active_block, *recovery_block, *source;
 	u8 macs[2][6] = {};
 	u8 *active = NULL, *recovery = NULL, *candidate = NULL, *verify = NULL;
-	size_t i;
 	int ret = -EINVAL;
 
 	if (!nr_set_args_valid(key, value))
@@ -1018,28 +1017,8 @@ int nr3053_uconfig_set(const char *key, const char *value)
 	if (ret)
 		goto out;
 	memcpy(candidate + NR_ENV_BLOCK_SIZE, candidate, NR_ENV_BLOCK_SIZE);
-	if (active_block && recovery_block) {
-		/* NDM may add lock=yes or reorder a 16 KiB active environment.
-		 * Compare identity, not unrelated environment ordering/padding.
-		 */
-		for (i = 0; i <= ARRAY_SIZE(nr_ctrlsum_fields); i++) {
-			const char *field = i ? nr_ctrlsum_fields[i - 1] : "sernumb";
-			struct nr_env_value left, right;
-
-			if (!strcmp(field, key))
-				continue;
-			if (!nr_env_get(active_block, field, &left) ||
-			    !nr_env_get(recovery_block, field, &right) ||
-			    left.len != right.len || memcmp(left.data, right.data, left.len)) {
-				ret = -EINVAL;
-				goto out;
-			}
-		}
-	}
-	/* Recovery first; active remains usable until its verified mirror exists. */
-	if (memcmp(recovery, candidate, NR_UCONFIG_SIZE))
-		ret = nr_write_verified(ubi, NR_UCONFIG_RES_OFFSET, candidate, verify);
-	if (!ret && memcmp(active, candidate, NR_UCONFIG_SIZE))
+	/* Editing only updates active; preserve the recovery image unchanged. */
+	if (memcmp(active, candidate, NR_UCONFIG_SIZE))
 		ret = nr_write_verified(factory, NR_UCONFIG_OFFSET, candidate, verify);
 out:
 	memset(macs, 0, sizeof(macs));
@@ -1242,7 +1221,7 @@ U_BOOT_CMD(nr3053_uconfig, 4, 0, do_nr3053_uconfig,
 	   "validate or one-time provision NR3053 Keenetic U-Config",
 	   "status\n"
 	   "nr3053_uconfig provision\n"
-	   "nr3053_uconfig set <key> <value> (recalculate checksums; write both slots)\n"
+	   "nr3053_uconfig set <key> <value> (recalculate checksums; write active slot only)\n"
 	   "Values remain redacted; valid existing identities are preserved."
 );
 
@@ -1255,5 +1234,5 @@ U_BOOT_CMD(ndmconf, 4, 0, do_nr3053_uconfig,
 	   "edit NR3053 Keenetic U-Config",
 	   "set <key> <value>\n"
 	   "Values with spaces must be quoted. ctrlsum is managed automatically.\n"
-	   "Changes are written immediately, recovery first, then active."
+	   "Changes are written immediately to active only; recovery is preserved."
 );

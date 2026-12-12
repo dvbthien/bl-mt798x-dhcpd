@@ -181,7 +181,7 @@ async function uconfigSet(event) {
         uconfigSetMessage(t("uconfig.edit.invalid", "Invalid key or value. country requires two uppercase letters; ctrlsum is automatic."), true);
         return;
     }
-    if (!confirm(t("uconfig.edit.confirm", "Write this field to both U-Config slots? Do not power off.")))
+    if (!confirm(t("uconfig.edit.confirm", "Write this field to the active U-Config slot only? Do not power off.")))
         return;
     button.disabled = true;
     const form = new FormData();
@@ -189,13 +189,13 @@ async function uconfigSet(event) {
     form.append("key", key);
     form.append("value", value);
     try {
-        uconfigSetMessage(t("uconfig.edit.saving", "Writing and verifying both slots. Do not power off..."), false);
+        uconfigSetMessage(t("uconfig.edit.saving", "Writing and verifying the active slot. Do not power off..."), false);
         const response = await fetch("/uconfig/set", { method: "POST", body: form });
         await uconfigReadJson(response);
         input.value = "";
         await uconfigRefresh();
         await uconfigLoadCurrent();
-        uconfigSetMessage(t("uconfig.edit.saved", "Field saved. Both slots verified."), false);
+        uconfigSetMessage(t("uconfig.edit.saved", "Field saved. Active slot verified; recovery preserved."), false);
     } catch (error) {
         uconfigSetMessage(error?.message || String(error), true);
     } finally {

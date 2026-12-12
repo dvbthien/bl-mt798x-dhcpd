@@ -117,9 +117,9 @@ Lệnh `ndmconf set country XX` nhận mã gồm hai chữ cái A-Z, không có
 whitelist chỉ EA; ví dụ EA, EU, VN, US. Vẫn yêu cầu identity hợp lệ khớp Factory MACs. Giữ
 serial, service tag, service password, SSID, Wi-Fi key, WPS, ndmhwid và các
 entry khác của bản active; cập nhật country, ctrlsum và CRC. Chấp nhận env
-128 KiB của U-Boot hoặc 16 KiB do NDM ghi lại. Từ chối hai identity khác nhau.
-Ghi/read-back recovery U-Config trước, rồi active; lần chạy sau không ghi
-nếu đã trùng. Không ghi ra ngoài hai vùng U-Config, không thay dữ liệu RF.
+128 KiB của U-Boot hoặc 16 KiB do NDM ghi lại.
+Chỉ ghi/read-back bản active, giữ nguyên recovery; lần chạy sau không ghi
+nếu active đã trùng. Không ghi ra ngoài vùng U-Config active, không thay dữ liệu RF.
 
 EA gồm AM, AZ, BY, KG, KZ, RU, TJ, UZ; không phải toàn châu Á và không có VN.
 Restore/status kiểm định dạng country và checksum, không bắt buộc khớp EA.
@@ -169,9 +169,9 @@ nr3053_uconfig status
 ```
 
 Lệnh ghi ngay, không cần `saveenv`: tính lại `ctrlsum` từ dữ liệu và MAC Factory,
-tính CRC env 128 KiB, ghi/đọc kiểm tra recovery trước rồi active. Nhận cả đầu vào
-ndm 16 KiB. Giữ các key khác từ slot active hợp lệ (fallback recovery khi active
-không hợp lệ). Nếu identity hai slot khác ở trường không được sửa, từ chối ghi.
+tính CRC env 128 KiB, chỉ ghi/đọc kiểm tra bản active, giữ nguyên recovery. Nhận cả
+đầu vào ndm 16 KiB. Giữ các key khác từ slot active hợp lệ (fallback recovery khi
+active không hợp lệ). Hai bản có thể khác nhau sau khi sửa.
 `country` phải là hai chữ hoa, `sernumb` phải đúng định dạng hiện có;
 `ctrlsum` được quản lý tự động. Giá trị phải không rỗng và là ASCII in được;
 key gồm chữ/số, `_`, `-`, `.`. Giá trị chứa dấu cách cần đặt trong dấu nháy.
