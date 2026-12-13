@@ -1104,15 +1104,25 @@ function attachSidebarScrollPersistence(navContainer) {
 
 function ajax(request) {
     const xhr = new XMLHttpRequest();
-    xhr.upload.addEventListener("progress", (event) => request.progress?.(event));
-    xhr.addEventListener("readystatechange", () => {
-        if (xhr.readyState === 4 && xhr.status === 200) {
-            request.done?.(xhr.responseText);
-        }
+    let idleTimer;
+    const resetIdleTimer = () => {
+        if (!request.idleTimeout) return;
+        clearTimeout(idleTimer);
+        idleTimer = setTimeout(() => xhr.abort(), request.idleTimeout);
+    };
+    xhr.upload.addEventListener("progress", (event) => {
+        resetIdleTimer();
+        request.progress?.(event);
+    });
+    xhr.addEventListener("loadend", () => {
+        clearTimeout(idleTimer);
+        if (xhr.status === 200) request.done?.(xhr.responseText);
+        else request.failed?.(xhr.status);
     });
     if (request.timeout) xhr.timeout = request.timeout;
     const method = request.data ? "POST" : "GET";
     xhr.open(method, request.url);
+    resetIdleTimer();
     xhr.send(request.data);
 }
 
@@ -1629,8 +1639,25 @@ function upload(formFieldName) {
         formData.append("mtd_layout", layoutSelect.options[layoutSelect.selectedIndex].value);
     }
 
+    const barText = document.getElementById("bar_text");
+    if (barText) barText.textContent = "";
+    progressBarElement?.style.setProperty("--percent", 0);
+    const showFailure = (status) => {
+        if (formElement) formElement.style.display = "";
+        if (hintElement) hintElement.style.display = "";
+        if (progressBarElement) progressBarElement.style.display = "none";
+        if (barText) {
+            barText.style.display = "block";
+            barText.textContent = status === 409
+                ? t("upload.busy", "Another upload is in progress. Try again later.")
+                : t("upload.failed", "Upload failed. Please retry.") + (status ? " (HTTP " + status + ")" : "");
+        }
+    };
+
     ajax({
         url: "/upload",
+        idleTimeout: 30000,
+        failed: showFailure,
         data: formData,
         done: (responseText) => {
             /* The status word is the first line; on failure the firmware
@@ -1641,7 +1668,11 @@ function upload(formFieldName) {
                 location = "/fail.html";
                 return;
             }
-            const [sizeText, md5Text, mtdText] = responseText.split(" ");
+            const [sizeText, md5Text, mtdText] = responseText.trim().split(/\s+/);
+            if (Number(sizeText) !== selectedFile.size || !/^[a-f0-9]{32}$/i.test(md5Text || "")) {
+                showFailure();
+                return;
+            }
 
             const filenameElement = document.getElementById("filename");
             if (filenameElement && selectedFileName) {

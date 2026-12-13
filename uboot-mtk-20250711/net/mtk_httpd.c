@@ -61,7 +61,7 @@ struct httpd_mtk_tcp_pdata {
 	char *uri;
 	char *boundary;
 
-	int is_uploading;
+	ulong last_progress;
 	char *upload_ptr;
 	u32 payload_size;
 	u32 upload_size;
@@ -87,6 +87,7 @@ static struct http_response_code http_resp_codes[] = {
 	{ 403, "Forbidden" },
 	{ 404, "Not Found" },
 	{ 405, "Method Not Allowed" },
+	{ 409, "Conflict" },
 	{ 413, "Request Entity Too Large" },
 	{ 431, "Request Header Fields Too Large" },
 	{ 500, "Internal Server Error" },
@@ -95,7 +96,8 @@ static struct http_response_code http_resp_codes[] = {
 
 u32 upload_id = (u32) -1;
 
-static int is_uploading;
+#define HTTPD_UPLOAD_IDLE_MS 15000
+static struct httpd_mtk_tcp_pdata *upload_owner;
 static LIST_HEAD(inst_head);
 
 static void httpd_mtk_tcp_callback(struct mtk_tcp_cb_data *cbd);
@@ -385,6 +387,7 @@ static int httpd_recv_hdr(struct httpd_instance *inst,
 	char *p, *payload_ptr, *uri_ptr, *fields_ptr;
 	char *cl_ptr, *ct_ptr, *b_ptr;
 	enum httpd_request_method method;
+	u32 previous = pdata->bufsize;
 	u32 size_rcvd, hdr_size, err_code = 400;
 	int ret = 0;
 
@@ -509,28 +512,29 @@ static int httpd_recv_hdr(struct httpd_instance *inst,
 
 		pdata->upload_start_time = get_timer(0);
 
-		if (hdr_size + pdata->payload_size < sizeof(pdata->buf)) {
-			/* upload payload can be put into the cache */
+		if (pdata->payload_size < sizeof(pdata->buf) - hdr_size) {
 			pdata->upload_ptr = pdata->buf + hdr_size;
-			pdata->upload_size = pdata->bufsize - hdr_size;
+			pdata->upload_size = min(pdata->bufsize - hdr_size,
+						 pdata->payload_size);
 		} else {
-			/* upload payload must be put into unused ram region */
-			if (is_uploading) {
-				printf("Only one upload can be performed\n");
-				mtk_tcp_close_conn(cbd->conn, 1);
-				return 1;
+			/* Only large requests share the staging area. */
+			u32 offset = hdr_size - previous;
+
+			if (upload_owner) {
+				err_code = 409;
+				goto bad_request;
 			}
 
-			/* generate new upload identifier */
 			upload_id = rand();
-
-			/* calculate new cache address */
 			pdata->upload_ptr = httpd_get_upload_buffer_ptr(
 				pdata->payload_size);
-			pdata->upload_size = cbd->datalen - hdr_size;
-			/* copy received parts to new cache */
-			memcpy(pdata->upload_ptr, cbd->data + hdr_size,
+			/* hdr_size spans all segments, cbd->data only this one. */
+			pdata->upload_size = min_t(u32, cbd->datalen - offset,
+						   pdata->payload_size);
+			memcpy(pdata->upload_ptr, cbd->data + offset,
 			       pdata->upload_size);
+			if (pdata->upload_size < pdata->payload_size)
+				upload_owner = pdata;
 		}
 
 		if (pdata->upload_size == pdata->payload_size) {
@@ -543,9 +547,7 @@ static int httpd_recv_hdr(struct httpd_instance *inst,
 		} else {
 			/* switch status for further receving */
 			pdata->status = HTTPD_S_PAYLOAD_RECVING;
-			/* uploading mark */
-			pdata->is_uploading = 1;
-			is_uploading = 1;
+			pdata->last_progress = get_timer(0);
 			/*
 			 * payload of current packet has been fully received,
 			 * stop going to next status.
@@ -574,13 +576,14 @@ static int httpd_recv_payload(struct httpd_instance *inst,
 	size_recv = min(pdata->payload_size - pdata->upload_size, cbd->datalen);
 	memcpy(pdata->upload_ptr + pdata->upload_size, cbd->data, size_recv);
 	pdata->upload_size += size_recv;
+	if (size_recv)
+		pdata->last_progress = get_timer(0);
 
 	if (pdata->upload_size == pdata->payload_size) {
 		pdata->upload_ptr[pdata->payload_size] = 0;
 		pdata->status = HTTPD_S_FULL_RCVD;
-		/* remove uploading mark */
-		pdata->is_uploading = 0;
-		is_uploading = 0;
+		if (upload_owner == pdata)
+			upload_owner = NULL;
 		if (strcmp(pdata->uri, "/console/poll"))
 			httpd_print_upload_speed(pdata->payload_size,
 						pdata->upload_start_time);
@@ -844,8 +847,8 @@ static void httpd_cleanup(struct httpd_instance *inst, struct mtk_tcp_cb_data *c
 	struct httpd_request *req = &pdata->request;
 	struct httpd_response *resp = &pdata->response;
 
-	if (pdata->is_uploading)
-		is_uploading = 0;
+	if (upload_owner == pdata)
+		upload_owner = NULL;
 
 	/* call uri handler */
 	if (req->urih) {
@@ -859,6 +862,18 @@ static void httpd_cleanup(struct httpd_instance *inst, struct mtk_tcp_cb_data *c
 static void httpd_mtk_tcp_callback(struct mtk_tcp_cb_data *cbd)
 {
 	struct httpd_instance *inst;
+	struct httpd_mtk_tcp_pdata *pdata = cbd->pdata;
+
+	if (cbd->status == MTK_TCP_CB_POLL) {
+		if (pdata && pdata->status == HTTPD_S_PAYLOAD_RECVING &&
+		    get_timer(pdata->last_progress) >= HTTPD_UPLOAD_IDLE_MS) {
+			printf("Upload stalled at %u/%u bytes\n",
+			       pdata->upload_size, pdata->payload_size);
+			/* Synchronous close runs httpd_cleanup(). */
+			mtk_tcp_close_conn(cbd->conn, 1);
+		}
+		return;
+	}
 
 	inst = httpd_find_instance(ntohs(cbd->dp));
 	if (!inst) {
@@ -884,6 +899,11 @@ static void httpd_mtk_tcp_callback(struct mtk_tcp_cb_data *cbd)
 		break;
 	case MTK_TCP_CB_DATA_SENT:
 		httpd_tx(inst, cbd);
+		break;
+	case MTK_TCP_CB_REMOTE_CLOSING:
+		/* FIN means no more request bytes can arrive. */
+		if (pdata && pdata == upload_owner)
+			upload_owner = NULL;
 		break;
 	case MTK_TCP_CB_REMOTE_CLOSED:
 	case MTK_TCP_CB_CLOSED:

@@ -675,7 +675,8 @@ bool mtk_receive_tcp(struct ip_hdr *ip, int len, struct ethernet_hdr *et)
 			    &c->ip_remote, ntohs(c->port_remote), c->status);
 		mtk_tcp_send_packet(c, MTK_TCP_RST | MTK_TCP_ACK,
 				    c->local_seq, c->peer_seq, NULL, 0);
-		mtk_tcp_conn_del(c);
+		/* The old HTTP session may still own the upload buffer. */
+		mtk_tcp_conn_finish(c, MTK_TCP_CB_REMOTE_CLOSED);
 		c = NULL;
 	}
 
