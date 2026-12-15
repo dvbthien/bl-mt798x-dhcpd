@@ -737,6 +737,8 @@ function ensureSidebar() {
         link.className = "nav-link";
         link.href = path;
         link.setAttribute("data-nav-id", navId);
+        // Keep optional pages hidden until the firmware confirms availability.
+        if (NAV_VISIBILITY_DEFS[navId]) link.style.display = "none";
 
         const iconSpan = document.createElement("span");
         iconSpan.className = "nav-icon-wrap";
@@ -865,13 +867,10 @@ function ensureSidebar() {
     advancedSection.appendChild(advancedTitle);
     advancedSection.appendChild(createNavLink("/bl2.html", "nav.bl2", "bl2"));
     const gptLink = createNavLink("/gpt.html", "nav.gpt", "gpt");
-    gptLink.style.display = "none";
     advancedSection.appendChild(gptLink);
     const simgLink = createNavLink("/simg.html", "nav.simg", "simg");
-    simgLink.style.display = "none";
     advancedSection.appendChild(simgLink);
     const ubiLink = createNavLink("/ubi.html", "nav.ubi", "ubi");
-    ubiLink.style.display = "none";
     advancedSection.appendChild(ubiLink);
     advancedSection.appendChild(createNavLink("/factory.html", "nav.factory", "factory"));
     advancedSection.appendChild(createNavLink("/initramfs.html", "nav.initramfs", "initramfs"));
@@ -888,7 +887,6 @@ function ensureSidebar() {
     systemSection.appendChild(createNavLink("/backup.html", "nav.backup", "backup"));
     systemSection.appendChild(createNavLink("/flash.html", "nav.flash", "flash"));
     const uconfigLink = createNavLink("/uconfig.html", "nav.uconfig", "uconfig");
-    uconfigLink.style.display = "none";
     systemSection.appendChild(uconfigLink);
     systemSection.appendChild(createNavLink("/console.html", "nav.console", "console"));
     systemSection.appendChild(createNavLink("/reboot.html", "nav.reboot", "reboot"));
@@ -1285,20 +1283,6 @@ function updateNavVisibility(navId) {
     // Probe-based visibility (default)
     const probeKey = `_${navId}_probe_done`;
     const resultKey = `_${navId}_probe_result`;
-    const sessionKey = `nav_probe_${navId}`;
-
-    // Check sessionStorage first (persists across page navigations)
-    try {
-        const cached = sessionStorage.getItem(sessionKey);
-        if (cached !== null) {
-            const exists = cached === "1";
-            APP_STATE[probeKey] = true;
-            APP_STATE[resultKey] = exists;
-            navLink.style.display = exists ? "" : "none";
-            if (!exists && def.onHidden) def.onHidden();
-            return;
-        }
-    } catch { /* sessionStorage unavailable */ }
 
     // If probe already done in this page session, use in-memory cached result
     if (APP_STATE[probeKey]) {
@@ -1315,12 +1299,10 @@ function updateNavVisibility(navId) {
         .then((response) => {
             const exists = response?.ok === true;
             APP_STATE[resultKey] = exists;
-            try { sessionStorage.setItem(sessionKey, exists ? "1" : "0"); } catch {}
             setNavVisible(navId, exists);
         })
         .catch(() => {
             APP_STATE[resultKey] = false;
-            try { sessionStorage.setItem(sessionKey, "0"); } catch {}
             setNavVisible(navId, false);
         });
 }
@@ -1348,6 +1330,18 @@ async function applyNavVisibility() {
         }
     } catch { /* fall back to probing */ }
 
+    for (const navLink of document.querySelectorAll("#sidebar [data-nav-id]")) {
+        const navId = navLink.getAttribute("data-nav-id");
+        if (!navId) continue;
+
+        if (pages) {
+            setNavVisible(navId, pages.includes(navId));
+        } else if (NAV_VISIBILITY_DEFS[navId]) {
+            /* Unknown build: probe the entries that are optional */
+            updateNavVisibility(navId);
+        }
+    }
+
     const telnetSection = document.getElementById("set_telnet_section");
     if (telnetSection) telnetSection.style.display = telnetSupported ? "" : "none";
 
@@ -1361,18 +1355,6 @@ async function applyNavVisibility() {
 
     const logsButton = document.getElementById("logs_toggle");
     if (logsButton) logsButton.hidden = !logsEnabled;
-
-    for (const navLink of document.querySelectorAll("#sidebar [data-nav-id]")) {
-        const navId = navLink.getAttribute("data-nav-id");
-        if (!navId) continue;
-
-        if (pages) {
-            setNavVisible(navId, pages.includes(navId));
-        } else if (navLink.style.display === "none") {
-            /* Unknown build: probe the entries that are optional */
-            updateNavVisibility(navId);
-        }
-    }
 }
 
 function loadLogAssets() {
