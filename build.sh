@@ -31,10 +31,13 @@ VERSION=${VERSION:-2025}
 VARIANT=${VARIANT:-default}
 FSTHEME=${FSTHEME:-bootstrap}
 fixedparts=${FIXED_MTDPARTS:-1}
+# Remember the requested value: some variants force fixedparts=0 themselves
+# (ubootmod/ubi/openwrt and EMMC), which must not change artifact naming.
+editable_parts=${FIXED_MTDPARTS:-1}
 multilayout=${MULTI_LAYOUT:-0}
 simg=${SIMG:-0}
 UBIMNG=${UBIMNG:-0}
-TELNETD=${TELNETD:-0}
+TELNETD=${TELNETD:-auto}
 NAND_RAW=${NAND_RAW:-0}
 COPY_BL2=${COPY_BL2:-1}
 FIP_COMPRESS=${FIP_COMPRESS:-0}
@@ -62,7 +65,7 @@ Optional:
   MULTI_LAYOUT        Enable multi MTD layout: 0 | 1            (default: 0)
   SIMG                Enable failsafe SIMG support: 0 | 1       (default: 0)
   UBIMNG              Enable failsafe UBI management: 0 | 1     (default: 0)
-  TELNETD             Enable telnetd: 0 | 1                     (default: 0)
+  TELNETD             Override telnetd: 0 | 1                 (default: board config)
   NAND_RAW            Enable NAND raw OOB backup: 0 | 1          (default: 0)
   COPY_BL2            Copy bl2.img to output/: 0 | 1            (default: 1)
   FIP_COMPRESS        Enable FIP image compression (XZ): 0 | 1  (default: 0)
@@ -254,6 +257,21 @@ UBOOT_CFG_PATH_OPENWRT="$UBOOT_DIR/$CONFIGS_DIR_OPENWRT/$UBOOT_CFG"
 UBOOT_CFG_PATH_NONMBM="$UBOOT_DIR/$CONFIGS_DIR_NONMBM/$UBOOT_CFG"
 UBOOT_CFG_PATH_NONMBM_MULTILAYOUT="$UBOOT_DIR/$CONFIGS_DIR_NONMBM/$UBOOT_CFG_MULTILAYOUT"
 
+# Multi-layout is optional: some boards only provide a single-layout defconfig.
+# If the requested multi-layout config is absent but the single-layout config
+# exists, fall back without prompting. A missing single-layout config is fatal.
+fallback_to_single_layout() {
+	multi_cfg=$1
+	single_cfg=$2
+	if [ ! -f "$single_cfg" ]; then
+		error "Multi layout config $multi_cfg not found, and single-layout config $single_cfg is also missing!"
+		exit 1
+	fi
+	info "Multi layout config $multi_cfg not found, fallback to single-layout: $single_cfg"
+	multilayout=0
+	UBOOT_CFG_PATH=$single_cfg
+}
+
 if [ "$VARIANT" = "default" ] || [ "$VARIANT" = "DEFAULT" ]; then
 	ATF_CFG_PATH=$ATF_CFG_PATH_DEFAULT
 	UBOOT_CFG_PATH=$UBOOT_CFG_PATH_DEFAULT
@@ -261,16 +279,7 @@ if [ "$VARIANT" = "default" ] || [ "$VARIANT" = "DEFAULT" ]; then
 		UBOOT_CFG_PATH=$UBOOT_CFG_PATH_MULTILAYOUT
 	fi
 	if [ "$multilayout" = "1" ] && [ ! -f "$UBOOT_CFG_PATH" ]; then
-		warn "Multi layout config not found, will fallback to single-layout.(Y/n):"
-		if [ "$SILENT" != "Y" ]; then
-			read answer
-		fi
-		if [ "$answer" = "y" ] || [ "$answer" = "Y" ] || [ "$SILENT" = "Y" ]; then
-			multilayout=0
-			UBOOT_CFG_PATH=$UBOOT_CFG_PATH_DEFAULT
-		else
-			info "Canceled."
-		fi
+		fallback_to_single_layout "$UBOOT_CFG_PATH_MULTILAYOUT" "$UBOOT_CFG_PATH_DEFAULT"
 	fi
 elif [ "$VARIANT" = "ubootmod" ] || [ "$VARIANT" = "UBOOTMOD" ]; then
 	fixedparts=0
@@ -324,16 +333,7 @@ elif [ "$VARIANT" = "nonmbm" ] || [ "$VARIANT" = "NONMBM" ]; then
 		UBOOT_CFG_PATH=$UBOOT_CFG_PATH_NONMBM_MULTILAYOUT
 	fi
 	if [ "$multilayout" = "1" ] && [ ! -f "$UBOOT_CFG_PATH" ]; then
-		warn "Multi layout config not found, fallback to single-layout.(Y/n):"
-		if [ "$SILENT" != "Y" ]; then
-			read answer
-		fi
-		if [ "$answer" = "y" ] || [ "$answer" = "Y" ] || [ "$SILENT" = "Y" ]; then
-			multilayout=0
-			UBOOT_CFG_PATH=$UBOOT_CFG_PATH_NONMBM
-		else
-			info "Canceled."
-		fi
+		fallback_to_single_layout "$UBOOT_CFG_PATH_NONMBM_MULTILAYOUT" "$UBOOT_CFG_PATH_NONMBM"
 	fi
 else
     error "Unsupported VARIANT. Please specify VARIANT=default/ubootmod/ubi/nonmbm/openwrt."
@@ -370,7 +370,7 @@ info "U-Boot CFG: $UBOOT_CFG_PATH"
 info "Features: fixed-mtdparts: $fixedparts, multi-layout: $multilayout"
 info "Failsafe theme: $FSTHEME"
 info "Failsafe functions: SIMG support: $simg, UBI Management support: $UBIMNG"
-info "Telnetd support: $TELNETD, NAND RAW R/W support: $NAND_RAW"
+info "Telnetd selection: $TELNETD, NAND RAW R/W support: $NAND_RAW"
 info "COPY BL2: $COPY_BL2"
 info "FIP Compression: $FIP_COMPRESS"
 
@@ -406,10 +406,12 @@ if [ "$UBIMNG" = "1" ]; then
 	info "Build u-boot with failsafe UBI management support!"
 	echo "CONFIG_WEBUI_FAILSAFE_UBI=y" >> "$UBOOT_DIR/.config"
 fi
-if [ "$TELNETD" = "1" ]; then
-	info "Build u-boot with telnetd support!"
-	echo "CONFIG_MTK_TELNETD=y" >> "$UBOOT_DIR/.config"
-fi
+case "$TELNETD" in
+	auto) ;;
+	0) "$UBOOT_DIR/scripts/config" --file "$UBOOT_DIR/.config" --disable MTK_TELNETD || exit 1 ;;
+	1) "$UBOOT_DIR/scripts/config" --file "$UBOOT_DIR/.config" --enable MTK_TELNETD || exit 1 ;;
+	*) error "Unsupported TELNETD. Specify TELNETD=0 or TELNETD=1."; exit 1 ;;
+esac
 if [ "$NAND_RAW" = "1" ]; then
 	info "Build u-boot with NAND raw OOB backup support!"
 	echo "CONFIG_WEBUI_FAILSAFE_NAND_RAW=y" >> "$UBOOT_DIR/.config"
@@ -475,8 +477,10 @@ if [ -f "$ATF_DIR/build/${SOC}/release/fip.bin" ]; then
 	if [ "$VARIANT" = "nonmbm" ] || [ "$VARIANT" = "NONMBM" ]; then
 		FIP_NAME="${FIP_NAME}-nonmbm"
 	fi
-	if [ "$fixedparts" = "1" ]; then
-		FIP_NAME="${FIP_NAME}-fixed"
+	# Fixed mtdparts is the default build, so the default image has no suffix.
+	# An explicitly editable layout is marked so it cannot overwrite a fixed image.
+	if [ "$editable_parts" = "0" ] && { [ "$VARIANT" = "default" ] || [ "$VARIANT" = "DEFAULT" ]; }; then
+		FIP_NAME="${FIP_NAME}-nofixed"
 	fi
 	if [ "$multilayout" = "1" ]; then
 		FIP_NAME="${FIP_NAME}-multi"

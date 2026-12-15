@@ -380,6 +380,11 @@ static void httpd_print_upload_speed(u32 size, u32 start_time)
 		       (u32)size, elapsed, speed_kibs);
 }
 
+static bool httpd_is_poll_uri(const char *uri)
+{
+	return !strcmp(uri, "/console/poll") || !strcmp(uri, "/logs/poll");
+}
+
 static int httpd_recv_hdr(struct httpd_instance *inst,
 			  struct mtk_tcp_cb_data *cbd)
 {
@@ -462,7 +467,7 @@ static int httpd_recv_hdr(struct httpd_instance *inst,
 		*p = 0;
 
 	/* Reduce console noise for high-frequency polling endpoints */
-	if (strcmp(uri_ptr, "/console/poll"))
+	if (!httpd_is_poll_uri(uri_ptr))
 		debug("%s %s\n", pdata->buf, uri_ptr);
 
 	/* record URI */
@@ -477,7 +482,7 @@ static int httpd_recv_hdr(struct httpd_instance *inst,
 			while (*cl_ptr == ' ')
 				cl_ptr++;
 			pdata->payload_size = simple_strtoul(cl_ptr, NULL, 10);
-			if (strcmp(uri_ptr, "/console/poll"))
+			if (!httpd_is_poll_uri(uri_ptr))
 				debug("    Content-Length: %d\n", pdata->payload_size);
 		}
 
@@ -507,7 +512,8 @@ static int httpd_recv_hdr(struct httpd_instance *inst,
 			}
 
 			pdata->boundary = b_ptr;
-			debug("    Content-Type: boundary=\"%s\"\n", b_ptr);
+			if (!httpd_is_poll_uri(uri_ptr))
+				debug("    Content-Type: boundary=\"%s\"\n", b_ptr);
 		}
 
 		pdata->upload_start_time = get_timer(0);
@@ -541,7 +547,7 @@ static int httpd_recv_hdr(struct httpd_instance *inst,
 			/* upload completed */
 			pdata->upload_ptr[pdata->payload_size] = 0;
 			pdata->status = HTTPD_S_FULL_RCVD;
-			if (strcmp(pdata->uri, "/console/poll"))
+			if (!httpd_is_poll_uri(pdata->uri))
 				httpd_print_upload_speed(pdata->payload_size,
 							pdata->upload_start_time);
 		} else {
@@ -584,7 +590,7 @@ static int httpd_recv_payload(struct httpd_instance *inst,
 		pdata->status = HTTPD_S_FULL_RCVD;
 		if (upload_owner == pdata)
 			upload_owner = NULL;
-		if (strcmp(pdata->uri, "/console/poll"))
+		if (!httpd_is_poll_uri(pdata->uri))
 			httpd_print_upload_speed(pdata->payload_size,
 						pdata->upload_start_time);
 		return 0;

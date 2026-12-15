@@ -147,7 +147,7 @@ Nhánh này được đồng bộ từ `main` của fork và `upstream/master` t
 - Asset/UI Keenetic: i18n, logo, `style.css`, `main.js`, `uconfig.html` và `uconfig_js.js` trong `failsafe/embedded/fsdata-bootstrap/`.
 - Các thay đổi bootmenu, raw FIT và provisioning của NR3053.
 
-Các file thường cần review thủ công khi merge gồm `build.sh`, `failsafe/Kconfig`, `failsafe_core.c`, `settings.html` và `i18n.js`, vì upstream cũng thay đổi chúng. Ưu tiên ghép cả tính năng upstream lẫn mod/UI Keenetic, không chọn một phía để ghi đè toàn bộ.
+Các file thường cần review thủ công khi merge gồm `build.sh`, `failsafe/Kconfig`, `core.c`, `settings.html` và `i18n.js`, vì upstream cũng thay đổi chúng. Ưu tiên ghép cả tính năng upstream lẫn mod/UI Keenetic, không chọn một phía để ghi đè toàn bộ.
 
 ## Ghi công
 

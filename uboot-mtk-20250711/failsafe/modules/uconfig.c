@@ -385,8 +385,6 @@ void uconfig_register_handlers(struct httpd_instance *instance)
 {
 	httpd_register_uri_handler(instance, "/uconfig/get", &uconfig_get_handler, NULL);
 	httpd_register_uri_handler(instance, "/uconfig/set", &uconfig_set_handler, NULL);
-	httpd_register_uri_handler(instance, "/uconfig.html", &html_handler, NULL);
-	httpd_register_uri_handler(instance, "/uconfig_js.js", &js_handler, NULL);
 	httpd_register_uri_handler(instance, "/uconfig/status",
 				  &uconfig_status_json_handler, NULL);
 	httpd_register_uri_handler(instance, "/uconfig/action",
